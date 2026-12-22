@@ -157,3 +157,86 @@ def test_llm_generator(sample_chunks):
     assert "verified" in ans.lower() or "return" in ans.lower()
 
 
+# ---------------------------------------------------------------------------
+# Extended RAG Patterns (Query-Transform, CRAG, Self-RAG, Adaptive, GraphRAG)
+# ---------------------------------------------------------------------------
+patterns_mod = importlib.import_module("01_advanced_rag.rag_patterns")
+
+
+def test_query_transform_rag(sample_chunks):
+    variants = patterns_mod.expand_queries("laptop return fee")
+    assert len(variants) >= 2
+    res = patterns_mod.query_transform_rag("laptop return fee", sample_chunks)
+    assert res["pattern"] == "query_transform_rag"
+    assert res["retrieved_chunks"][0]["chunk_id"] == "chunk_01"
+
+
+def test_corrective_rag_fallback(sample_chunks):
+    # Unrelated question triggers low-relevance fallback
+    res = patterns_mod.corrective_rag(
+        "quantum rocket propulsion specs",
+        sample_chunks,
+        fallback_fn=lambda q: f"Fallback answer for: {q}",
+    )
+    assert res["pattern"] == "corrective_rag"
+    assert res["used_fallback"] is True
+    assert "Fallback answer" in res["answer"]
+
+
+def test_corrective_rag_hit(sample_chunks):
+    res = patterns_mod.corrective_rag("laptop computer returns 14 days", sample_chunks)
+    assert res["grade"] == "correct"
+    assert res["used_fallback"] is False
+    assert len(res["citations"]) > 0
+
+
+def test_self_rag(sample_chunks):
+    res = patterns_mod.self_rag("laptop return window", sample_chunks)
+    assert res["pattern"] == "self_rag"
+    assert res["attempts"] >= 1
+    assert "grounded_ratio" in res["critique"]
+    assert "relevance_ratio" in res["critique"]
+
+
+def test_adaptive_rag_routes(sample_chunks):
+    d = patterns_mod.adaptive_rag("hello", sample_chunks)
+    assert d["route"] == "direct"
+    assert d["retrieved_chunks"] == []
+
+    s = patterns_mod.adaptive_rag("laptop returns", sample_chunks)
+    assert s["route"] == "simple_rag"
+    assert len(s["retrieved_chunks"]) > 0
+
+    c = patterns_mod.adaptive_rag("compare laptop returns vs international shipping customs", sample_chunks)
+    assert c["route"] == "complex_rag"
+    assert "expanded_queries" in c
+
+
+def test_graph_rag_multihop():
+    hop_chunks = [
+        {
+            "chunk_id": "c1",
+            "text": "Policy ALPHA-101 applies to Orion laptop orders.",
+            "source_file": "doc1.txt",
+            "section_title": "Warranty",
+        },
+        {
+            "chunk_id": "c2",
+            "text": "Policy ALPHA-101 requires a 15 percent restocking charge for opened boxes.",
+            "source_file": "doc2.txt",
+            "section_title": "Fees",
+        },
+        {
+            "chunk_id": "c3",
+            "text": "Standard apparel ships via ground courier in 5 days.",
+            "source_file": "doc3.txt",
+            "section_title": "Shipping",
+        },
+    ]
+    g = patterns_mod.build_entity_graph(hop_chunks)
+    res = patterns_mod.graph_rag("Orion restocking", hop_chunks, graph=g, max_hops=1, rerank_top_n=2)
+    ids = {c["chunk_id"] for c in res["retrieved_chunks"]}
+    assert res["pattern"] == "graph_rag"
+    assert "c1" in ids and "c2" in ids
+
+
